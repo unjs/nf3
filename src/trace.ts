@@ -433,15 +433,18 @@ export async function traceNodeModules(
     const pkg = tracedPackages[name]!;
     const pkgPath = _pkgPath || pkg.name;
 
-    // Copy files. Each file targets a distinct `dst`, so copies are independent
-    // and run concurrently under the shared fs limiter.
+    // Copy files concurrently under the shared fs limiter. The same version can
+    // be installed at several paths, whose files share a `dst`: copy each subpath
+    // once, as concurrent copies to one file fail with EBUSY on Windows.
+    const copiedSubpaths = new Set<string>();
     await Promise.all(
       pkg.versions[version]!.files.map((src) =>
         limitFS(async () => {
           const { subpath } = parseNodeModulePath(src);
-          if (!subpath) {
+          if (!subpath || copiedSubpaths.has(subpath)) {
             return;
           }
+          copiedSubpaths.add(subpath);
           const dst = resolve(outDir, pkgPath, subpath);
           await ensureDir(dirname(dst));
 
