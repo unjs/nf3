@@ -51,6 +51,9 @@ Main function. Steps:
 5. Deduplicate — group by package name and version
 6. Single-version packages → copy to `dist/node_modules/{name}/`
 7. Multi-version packages → copy to `.nf3/{name}@{version}`, symlink from parent packages' `node_modules/`
+   (on Windows, prefer a relative directory symlink and copy the package when
+   symlink creation is not permitted, so prebuilt output never contains an absolute
+   junction target)
 8. Apply transforms, production export conditions, write package.json
 
 Key internal functions: `writePackage()`, `linkPackage()`, `findPackageParents()`, `applyProductionCondition()`, `compareVersions()`

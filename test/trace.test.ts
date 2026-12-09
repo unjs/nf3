@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { traceNodeModules } from "../src/index.ts";
 import { fileURLToPath } from "node:url";
-import { cp, lstat, realpath, rm, mkdir, readFile, stat } from "node:fs/promises";
+import { cp, lstat, readlink, realpath, rm, mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { normalize } from "pathe";
 import type { TraceHooks } from "../src/types.ts";
@@ -52,13 +52,20 @@ describe("traceNodeModules", () => {
       hoisted: "1.0.0",
       versions: { "1.0.0": { outPath: "node_modules/@fixture/nitro-dep-a", hoisted: true } },
     });
-    expect(
-      (
-        await lstat(
-          path.join(outDir, "node_modules/@fixture/nitro-dep-a/node_modules/@fixture/nitro-lib"),
-        )
-      ).isSymbolicLink(),
-    ).toBe(true);
+    const linkedPath = path.join(
+      outDir,
+      "node_modules/@fixture/nitro-dep-a/node_modules/@fixture/nitro-lib",
+    );
+    const linked = await lstat(linkedPath);
+    if (linked.isSymbolicLink()) {
+      // A junction stores the absolute target of the build machine, so prebuilt
+      // output moved elsewhere cannot resolve it (#87). A relative directory
+      // symlink is portable.
+      expect(path.isAbsolute(await readlink(linkedPath))).toBe(false);
+    } else {
+      // Windows without symlink privileges: `linkPackage` copies the package.
+      expect((await stat(linkedPath)).isDirectory()).toBe(true);
+    }
   });
 
   // https://github.com/nitrojs/nitro/issues/4731

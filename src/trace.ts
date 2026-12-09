@@ -495,22 +495,35 @@ export async function traceNodeModules(
     const src = join(outDir, from);
     const dst = join(outDir, to);
     const dstStat = await fsp.lstat(dst).catch(() => null);
-    const exists = dstStat?.isSymbolicLink();
-    // console.log("Linking", from, "to", to, exists ? "!!!!" : "");
-    if (exists) {
+    if (dstStat) {
       if (!replace) {
         return;
       }
-      await fsp.unlink(dst);
+      await fsp.rm(dst, { recursive: true, force: true });
     }
     await fsp.mkdir(dirname(dst), { recursive: true });
-    await fsp
-      .symlink(relative(dirname(dst), src), dst, isWindows ? "junction" : "dir")
-      .catch((error) => {
-        if (error.code !== "EEXIST") {
-          console.error("Cannot link", from, "to", to, error);
-        }
-      });
+
+    const target = relative(dirname(dst), src);
+    if (isWindows) {
+      // A junction stores an absolute target, so prebuilt output moved to
+      // another machine cannot resolve it (#87). A relative directory symlink
+      // stays portable, but creating one requires Developer Mode or elevation;
+      // fall back to copying the package when that is not available.
+      try {
+        await fsp.symlink(target, dst, "dir");
+      } catch {
+        // Dereference nested links: a copied link would otherwise be relative to
+        // its old location inside `.nf3/` and resolve to nothing.
+        await fsp.cp(src, dst, { recursive: true, dereference: true });
+      }
+      return;
+    }
+
+    await fsp.symlink(target, dst, "dir").catch((error) => {
+      if (error.code !== "EEXIST") {
+        console.error("Cannot link", from, "to", to, error);
+      }
+    });
   };
 
   // Utility to find package parents
@@ -578,9 +591,8 @@ export async function traceNodeModules(
   );
 
   // Write packages with multiple versions. Different package names write to
-  // disjoint output paths, so process them concurrently. Versions *within* one
-  // name stay sequential: the first (sorted-winner) version must claim the
-  // top-level link before the others see it as taken.
+  // disjoint output paths, so process them concurrently. Versions within one
+  // name stay sequential for deterministic write and link order.
   await Promise.all(
     Object.entries(multiVersionPkgs).map(async ([pkgName, pkgVersions]) => {
       const pkg = tracedPackages[pkgName]!;
@@ -630,13 +642,9 @@ export async function traceNodeModules(
           ]),
         ),
       };
-      for (const [index, [version, parentPkgs]] of versionEntries.entries()) {
+      for (const [version, parentPkgs] of versionEntries) {
         // Write each version into node_modules/.nf3/{name}@{version}
         await writePackage(pkgName, version, `.nf3/${pkgName}@${version}`);
-        // Link one version to the top level (for indirect bundle deps). The
-        // hoisted one replaces any existing link (e.g. stale from a previous
-        // build in the same outDir) so it matches the reported layout.
-        await linkPackage(`.nf3/${pkgName}@${version}`, `${pkgName}`, index === 0);
         // Link to parent packages (distinct targets — safe to run in parallel)
         await Promise.all(
           parentPkgs.map((parentPkg) => {
@@ -653,6 +661,17 @@ export async function traceNodeModules(
           }),
         );
       }
+    }),
+  );
+
+  // Top-level links go after every package's nested links exist: on Windows a
+  // link that cannot be created becomes a copy, and a copy made earlier would
+  // miss the nested dependencies and resolve against the hoisted version.
+  // `replace` also clears a stale link or copy from a previous build.
+  await Promise.all(
+    Object.keys(multiVersionPkgs).map((pkgName) => {
+      const pkg = layout.packages[pkgName]!;
+      return linkPackage(`.nf3/${pkgName}@${pkg.hoisted}`, pkgName, true);
     }),
   );
 
