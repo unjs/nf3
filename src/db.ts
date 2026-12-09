@@ -183,6 +183,8 @@ export const FullTracePackages = ["usb", "sodium-native", "aws-crt", "youch"] as
 export const NonBundleablePackages = [
   // Has local assets
   "youch",
+  "css-tree", // Loads data/*.json and package.json via createRequire(import.meta.url)
+  "csso", // Loads package.json via createRequire(import.meta.url)
 
   // Database drivers / ORMs
   "pg-native", // [prebuilt: native transitive dep] Dynamic native binary loading companion to pg
