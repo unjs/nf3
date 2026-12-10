@@ -157,10 +157,12 @@ export const NodeNativePackages: readonly string[] = Object.freeze([
   "libxmljs2", // [gyp] Native XML parser
   "node-expat", // [prebuilt: .node files] Native XML SAX parser
   "@node-rs/jieba", // [prebuilt: napi-rs platform deps] N-API Chinese text segmentation
-  "md4x/napi", // [prebuilt: .node files] N-API bindings for markdown rendering
+  "md4x", // [prebuilt: .node files] N-API markdown renderer (binary path not statically traceable)
+  "mdream", // [prebuilt: napi-rs platform deps] HTML to Markdown converter
 
   // Audio
   "@discordjs/opus", // [gyp] Native Opus audio codec
+  "sherpa-onnx-node", // [prebuilt: platform optional deps] Offline speech recognition / TTS (onnxruntime)
 
   // Other
   "nodegit", // [gyp] Native Git bindings
@@ -174,7 +176,14 @@ export const NodeNativePackages: readonly string[] = Object.freeze([
  * that prevent static analysis from detecting all required files.
  * Can be passed to the plugin's `traceInclude` option to ensure they are always traced.
  */
-export const FullTracePackages = ["usb", "sodium-native", "aws-crt", "youch"] as const;
+export const FullTracePackages = [
+  "usb",
+  "sodium-native",
+  "aws-crt",
+  "youch",
+  "md4x", // `.node` path built from a template string
+  "coderaft", // Resolves own `#imports` via `import.meta.resolve()`
+] as const;
 
 /**
  * Packages that must be externalized (traced as dependencies) rather than bundled,
@@ -206,6 +215,10 @@ export const NonBundleablePackages = [
   "puppeteer-core", // Dynamic browser protocol resolution
   "vscode-oniguruma", // Uses .wasm
   "tslib", // Often problematic when bundled
+  "@electric-sql/pglite", // Loads .wasm/.data assets via new URL(import.meta.url)
+  "css-tree", // Loads data JSON via createRequire(import.meta.url)
+  "csso", // Reads own package.json via createRequire(import.meta.url)
+  "coderaft", // Ships code-server archive (new URL) and resolves own #imports via import.meta.resolve
 
   // Module hooking
   "@highlight-run/node", // Observability SDK; depends on require-in-the-middle
