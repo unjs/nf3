@@ -405,6 +405,10 @@ export async function traceNodeModules(
 
   const usedAliases: Record<string, string> = {};
 
+  // Links (`[from, to, replace?]`) are created once every package is written.
+  type Link = [from: string, to: string, replace?: boolean];
+  const links: Link[] = [];
+
   const outDir = resolve(rootDir, opts.outDir || "dist", "node_modules");
 
   // Bound all fs operations through a single shared limiter so that nested
@@ -487,7 +491,7 @@ export async function traceNodeModules(
     // Link aliases
     if (opts.traceAlias && opts.traceAlias[pkgPath]) {
       usedAliases[opts.traceAlias[pkgPath]] = version;
-      await linkPackage(pkgPath, opts.traceAlias[pkgPath]);
+      links.push([pkgPath, opts.traceAlias[pkgPath]]);
     }
   };
 
@@ -592,7 +596,7 @@ export async function traceNodeModules(
 
   // Write packages with multiple versions. Different package names write to
   // disjoint output paths, so process them concurrently. Versions within one
-  // name stay sequential for deterministic write and link order.
+  // name stay sequential for a deterministic write order.
   await Promise.all(
     Object.entries(multiVersionPkgs).map(async ([pkgName, pkgVersions]) => {
       const pkg = tracedPackages[pkgName]!;
@@ -642,38 +646,42 @@ export async function traceNodeModules(
           ]),
         ),
       };
+      // Link the hoisted version to the top level (for indirect bundle deps),
+      // replacing any stale link or copy from a previous build.
+      links.push([`.nf3/${pkgName}@${versionEntries[0]![0]}`, pkgName, true]);
       for (const [version, parentPkgs] of versionEntries) {
         // Write each version into node_modules/.nf3/{name}@{version}
         await writePackage(pkgName, version, `.nf3/${pkgName}@${version}`);
-        // Link to parent packages (distinct targets — safe to run in parallel)
-        await Promise.all(
-          parentPkgs.map((parentPkg) => {
-            const parentPkgName = parentPkg.replace(/@[^@]+$/, "");
-            return multiVersionPkgs[parentPkgName]
-              ? linkPackage(
-                  `.nf3/${pkgName}@${version}`,
-                  `.nf3/${parentPkg}/node_modules/${pkgName}`,
-                )
-              : linkPackage(
-                  `.nf3/${pkgName}@${version}`,
-                  `${parentPkgName}/node_modules/${pkgName}`,
-                );
-          }),
-        );
+        // Link to parent packages
+        for (const parentPkg of parentPkgs) {
+          const parentPkgName = parentPkg.replace(/@[^@]+$/, "");
+          links.push([
+            `.nf3/${pkgName}@${version}`,
+            multiVersionPkgs[parentPkgName]
+              ? `.nf3/${parentPkg}/node_modules/${pkgName}`
+              : `${parentPkgName}/node_modules/${pkgName}`,
+          ]);
+        }
       }
     }),
   );
 
-  // Top-level links go after every package's nested links exist: on Windows a
-  // link that cannot be created becomes a copy, and a copy made earlier would
-  // miss the nested dependencies and resolve against the hoisted version.
-  // `replace` also clears a stale link or copy from a previous build.
-  await Promise.all(
-    Object.keys(multiVersionPkgs).map((pkgName) => {
-      const pkg = layout.packages[pkgName]!;
-      return linkPackage(`.nf3/${pkgName}@${pkg.hoisted}`, pkgName, true);
-    }),
-  );
+  // On Windows a link may fall back to a copy, which snapshots its source: create
+  // the links nested inside a package before linking the package itself, so the
+  // copy resolves the right versions (a dependency cycle is linked as is).
+  const linked = new Map<Link, Promise<void>>();
+  const link = (entry: Link): Promise<void> => {
+    let promise = linked.get(entry);
+    if (!promise) {
+      linked.set(entry, Promise.resolve()); // breaks dependency cycles
+      const [from, to, replace] = entry;
+      const nested = links.filter(([, dst]) => dst.startsWith(`${from}/`));
+      promise = Promise.all(nested.map(link)).then(() => linkPackage(from, to, replace));
+      linked.set(entry, promise);
+    }
+    return promise;
+  };
+  await Promise.all(links.map(link));
 
   // Write an informative package.json
   if (opts.writePackageJson) {
