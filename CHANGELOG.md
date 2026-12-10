@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.4.4
+
+[compare changes](https://github.com/unjs/nf3/compare/v0.4.3...v0.4.4)
+
+### 🚀 Enhancements
+
+- **db:** Add native and non-bundleable packages ([#90](https://github.com/unjs/nf3/pull/90))
+
+### 🩹 Fixes
+
+- Keep multi-version links portable on Windows ([#88](https://github.com/unjs/nf3/pull/88))
+- **trace:** Copy each file once when a version is installed at several paths ([#86](https://github.com/unjs/nf3/pull/86))
+
+### 🏡 Chore
+
+- Update deps ([91c6de9](https://github.com/unjs/nf3/commit/91c6de9))
+
+### ❤️ Contributors
+
+- Allan ([@SantaiSampaiSelesai](https://github.com/SantaiSampaiSelesai))
+- Shan ([@graviton711](https://github.com/graviton711))
+- Pooya Parsa ([@pi0](https://github.com/pi0))
+- Pi0x <x@pi0.io>
+
 ## v0.4.3
 
 [compare changes](https://github.com/unjs/nf3/compare/v0.4.2...v0.4.3)
