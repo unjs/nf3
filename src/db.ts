@@ -215,7 +215,6 @@ export const NonBundleablePackages = [
   "puppeteer-core", // Dynamic browser protocol resolution
   "vscode-oniguruma", // Uses .wasm
   "tslib", // Often problematic when bundled
-  "@electric-sql/pglite", // Loads .wasm/.data assets via new URL(import.meta.url)
   "css-tree", // Loads data JSON via createRequire(import.meta.url)
   "csso", // Reads own package.json via createRequire(import.meta.url)
   "coderaft", // Ships code-server archive (new URL) and resolves own #imports via import.meta.resolve
