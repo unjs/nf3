@@ -191,6 +191,23 @@ describe("traceNodeModules", () => {
     });
   });
 
+  it("keeps a folder under a package's own node_modules without package.json in that package", async () => {
+    const input = fileURLToPath(new URL("fixture/vendored.mjs", import.meta.url));
+    const outDir = fileURLToPath(new URL("dist/vendored", import.meta.url));
+
+    await rm(outDir, { recursive: true, force: true });
+    await mkdir(outDir, { recursive: true });
+    await cp(input, `${outDir}/vendored.mjs`);
+
+    const layout = await traceNodeModules([input], { outDir });
+
+    await expect(import(`${outDir}/vendored.mjs`)).resolves.toMatchObject({
+      default: "@fixture/vendored-lib+helper",
+    });
+    expect(layout.packages.helper).toBeUndefined();
+    await expect(stat(path.join(outDir, "node_modules", "helper"))).rejects.toThrow();
+  });
+
   it("traceNodeModules with fullTraceInclude", async () => {
     const input = fileURLToPath(new URL("fixture/index.mjs", import.meta.url));
     const outDir = fileURLToPath(new URL("dist/trace", import.meta.url));

@@ -444,7 +444,8 @@ export async function traceNodeModules(
     await Promise.all(
       pkg.versions[version]!.files.map((src) =>
         limitFS(async () => {
-          const { subpath } = parseNodeModulePath(src);
+          // Traced files carry the subpath within the package that owns them (see `parseOwningNodeModulePath`).
+          const subpath = tracedFiles[src]?.subpath ?? parseNodeModulePath(src).subpath;
           if (!subpath || copiedSubpaths.has(subpath)) {
             return;
           }
@@ -742,6 +743,15 @@ async function resolveTracedFiles(
   // module is the parent of many files, so the same path would otherwise be
   // `realpath`'d many times over.
   const resolveCache = new Map<string, Promise<string | undefined>>();
+  const hasPackageJSONCache = new Map<string, Promise<boolean>>();
+  const hasPackageJSON = (dir: string): Promise<boolean> => {
+    let cached = hasPackageJSONCache.get(dir);
+    if (!cached) {
+      cached = isFile(join(dir, "package.json"));
+      hasPackageJSONCache.set(dir, cached);
+    }
+    return cached;
+  };
   const resolve1 = (p: string): Promise<string | undefined> => {
     let cached = resolveCache.get(p);
     if (!cached) {
@@ -768,7 +778,11 @@ async function resolveTracedFiles(
         if (!(await isFile(path))) {
           return;
         }
-        const { dir: baseDir, name: pkgName, subpath } = parseNodeModulePath(path);
+        const {
+          dir: baseDir,
+          name: pkgName,
+          subpath,
+        } = await parseOwningNodeModulePath(path, hasPackageJSON);
         if (!baseDir || !pkgName) {
           return;
         }
@@ -990,6 +1004,26 @@ async function listPkgFiles(dir: string): Promise<string[]> {
     }
   }
   return files;
+}
+
+/**
+ * `parseNodeModulePath` for the package that owns `path`. A `node_modules/<name>` folder without its own
+ * `package.json` inside another package (e.g. a dependency an unbundled build keeps in `dist/node_modules`)
+ * belongs to that package, so its files keep their place under it and its relative imports still resolve.
+ */
+async function parseOwningNodeModulePath(
+  path: string,
+  hasPackageJSON: (dir: string) => Promise<boolean>,
+): Promise<{ dir?: string; name?: string; subpath?: string }> {
+  let parsed = parseNodeModulePath(path);
+  while (parsed.dir && parsed.name && !(await hasPackageJSON(join(parsed.dir, parsed.name)))) {
+    const outer = parseNodeModulePath(parsed.dir.replace(/[\\/]node_modules[\\/]$/, ""));
+    if (!outer.dir || !outer.name) {
+      break;
+    }
+    parsed = { ...outer, subpath: relative(join(outer.dir, outer.name), path) };
+  }
+  return parsed;
 }
 
 async function isFile(file: string) {
