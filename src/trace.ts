@@ -659,11 +659,15 @@ export async function traceNodeModules(
         // Link to parent packages
         for (const parentPkg of parentPkgs) {
           const parentPkgName = parentPkg.replace(/@[^@]+$/, "");
+          const parentPath =
+            tracedPackages[parentPkgName]?.versions[parentPkg.slice(parentPkgName.length + 1)]
+              ?.path;
+          const subpath = linkSubpath(pkgName, pkg.versions[version]!.path, parentPath);
           links.push([
             `.nf3/${pkgName}@${version}`,
             multiVersionPkgs[parentPkgName]
-              ? `.nf3/${parentPkg}/node_modules/${pkgName}`
-              : `${parentPkgName}/node_modules/${pkgName}`,
+              ? `.nf3/${parentPkg}/${subpath}`
+              : `${parentPkgName}/${subpath}`,
           ]);
         }
       }
@@ -1024,6 +1028,21 @@ async function parseOwningNodeModulePath(
     parsed = { ...outer, subpath: relative(join(outer.dir, outer.name), path) };
   }
   return parsed;
+}
+
+/**
+ * Where a dependency is linked in its parent's output: the place it has in the parent's own tree when it is
+ * installed inside it (e.g. under a vendored `dist/node_modules/<x>/node_modules`), else `node_modules/<name>`.
+ */
+function linkSubpath(name: string, depPath: string, parentPath: string | undefined): string {
+  const fallback = `node_modules/${name}`;
+  if (!parentPath) {
+    return fallback;
+  }
+  const subpath = relative(parentPath, depPath);
+  return !subpath.startsWith("..") && !isAbsolute(subpath) && subpath.endsWith(fallback)
+    ? subpath
+    : fallback;
 }
 
 async function isFile(file: string) {
