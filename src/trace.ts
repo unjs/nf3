@@ -444,7 +444,8 @@ export async function traceNodeModules(
     await Promise.all(
       pkg.versions[version]!.files.map((src) =>
         limitFS(async () => {
-          const { subpath } = parseNodeModulePath(src);
+          // Traced files carry the subpath within the package that owns them (see `parseOwningNodeModulePath`).
+          const subpath = tracedFiles[src]?.subpath ?? parseNodeModulePath(src).subpath;
           if (!subpath || copiedSubpaths.has(subpath)) {
             return;
           }
@@ -658,11 +659,15 @@ export async function traceNodeModules(
         // Link to parent packages
         for (const parentPkg of parentPkgs) {
           const parentPkgName = parentPkg.replace(/@[^@]+$/, "");
+          const parentPath =
+            tracedPackages[parentPkgName]?.versions[parentPkg.slice(parentPkgName.length + 1)]
+              ?.path;
+          const subpath = linkSubpath(pkgName, pkg.versions[version]!.path, parentPath);
           links.push([
             `.nf3/${pkgName}@${version}`,
             multiVersionPkgs[parentPkgName]
-              ? `.nf3/${parentPkg}/node_modules/${pkgName}`
-              : `${parentPkgName}/node_modules/${pkgName}`,
+              ? `.nf3/${parentPkg}/${subpath}`
+              : `${parentPkgName}/${subpath}`,
           ]);
         }
       }
@@ -742,6 +747,15 @@ async function resolveTracedFiles(
   // module is the parent of many files, so the same path would otherwise be
   // `realpath`'d many times over.
   const resolveCache = new Map<string, Promise<string | undefined>>();
+  const hasPackageJSONCache = new Map<string, Promise<boolean>>();
+  const hasPackageJSON = (dir: string): Promise<boolean> => {
+    let cached = hasPackageJSONCache.get(dir);
+    if (!cached) {
+      cached = isFile(join(dir, "package.json"));
+      hasPackageJSONCache.set(dir, cached);
+    }
+    return cached;
+  };
   const resolve1 = (p: string): Promise<string | undefined> => {
     let cached = resolveCache.get(p);
     if (!cached) {
@@ -768,7 +782,11 @@ async function resolveTracedFiles(
         if (!(await isFile(path))) {
           return;
         }
-        const { dir: baseDir, name: pkgName, subpath } = parseNodeModulePath(path);
+        const {
+          dir: baseDir,
+          name: pkgName,
+          subpath,
+        } = await parseOwningNodeModulePath(path, hasPackageJSON);
         if (!baseDir || !pkgName) {
           return;
         }
@@ -990,6 +1008,41 @@ async function listPkgFiles(dir: string): Promise<string[]> {
     }
   }
   return files;
+}
+
+/**
+ * `parseNodeModulePath` for the package that owns `path`. A `node_modules/<name>` folder without its own
+ * `package.json` inside another package (e.g. a dependency an unbundled build keeps in `dist/node_modules`)
+ * belongs to that package, so its files keep their place under it and its relative imports still resolve.
+ */
+async function parseOwningNodeModulePath(
+  path: string,
+  hasPackageJSON: (dir: string) => Promise<boolean>,
+): Promise<{ dir?: string; name?: string; subpath?: string }> {
+  let parsed = parseNodeModulePath(path);
+  while (parsed.dir && parsed.name && !(await hasPackageJSON(join(parsed.dir, parsed.name)))) {
+    const outer = parseNodeModulePath(parsed.dir.replace(/[\\/]node_modules[\\/]$/, ""));
+    if (!outer.dir || !outer.name) {
+      break;
+    }
+    parsed = { ...outer, subpath: relative(join(outer.dir, outer.name), path) };
+  }
+  return parsed;
+}
+
+/**
+ * Where a dependency is linked in its parent's output: the place it has in the parent's own tree when it is
+ * installed inside it (e.g. under a vendored `dist/node_modules/<x>/node_modules`), else `node_modules/<name>`.
+ */
+function linkSubpath(name: string, depPath: string, parentPath: string | undefined): string {
+  const fallback = `node_modules/${name}`;
+  if (!parentPath) {
+    return fallback;
+  }
+  const subpath = relative(parentPath, depPath);
+  return !subpath.startsWith("..") && !isAbsolute(subpath) && subpath.endsWith(fallback)
+    ? subpath
+    : fallback;
 }
 
 async function isFile(file: string) {
