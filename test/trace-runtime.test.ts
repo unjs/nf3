@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "pathe";
+import { join, normalize } from "pathe";
 import { traceNodeModules } from "../src/index.ts";
 import type { TracedFile } from "../src/types.ts";
 
@@ -99,7 +99,7 @@ describe("running Node.js executable", () => {
       traceInclude: via === "traceInclude" ? ["runtime-ref"] : [],
       hooks: {
         traceResult: (result) => {
-          traceResultFiles = [...result.fileList];
+          traceResultFiles = [...result.fileList].map((f) => normalize(f));
         },
         tracedFiles: (files) => {
           tracedFiles = files;
