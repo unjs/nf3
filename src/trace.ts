@@ -97,8 +97,15 @@ export async function traceNodeModules(
 
   await opts?.hooks?.traceResult?.(traceResult);
 
+  // The running Node.js binary. When Node.js is installed as a package (pnpm
+  // runtime / `devEngines.runtime`) it lives inside `node_modules`, and a traced
+  // package referencing it would make nft emit the build's own executable as an
+  // asset. Compared by realpath, so symlinked (pnpm) references match too.
+  // https://github.com/nitrojs/nitro/pull/5294
+  const execPath = await resolveTracedPath(base, process.execPath).catch(() => undefined);
+
   // Resolve traced files
-  const tracedFiles = await resolveTracedFiles(traceResult, base);
+  const tracedFiles = await resolveTracedFiles(traceResult, base, { execPath });
 
   // Resolve traced packages
   const tracedPackages: Record<string, TracedPackage> = {};
@@ -295,7 +302,10 @@ export async function traceNodeModules(
       const transitiveResult = await nodeFileTrace(transitiveInput, nftOptions);
       // Pass `seenFiles` so already-indexed files are dropped before the
       // realpath/stat work in `resolveTracedFiles`, not after.
-      const transitiveFiles = await resolveTracedFiles(transitiveResult, base, seenFiles);
+      const transitiveFiles = await resolveTracedFiles(transitiveResult, base, {
+        seen: seenFiles,
+        execPath,
+      });
       await indexTracedFiles(Object.values(transitiveFiles), {
         tracedFiles,
         tracedPackages,
@@ -736,8 +746,14 @@ async function resolveTracedPath(base: string, p: string) {
 async function resolveTracedFiles(
   traceResult: Awaited<ReturnType<typeof nodeFileTrace>>,
   base: string,
-  seen?: Set<string>,
+  opts: {
+    /** Files already assigned to a package, skipped. */
+    seen?: Set<string>;
+    /** Realpath of the running Node.js binary, never traced. */
+    execPath?: string;
+  } = {},
 ): Promise<Record<string, TracedFile>> {
+  const { seen, execPath } = opts;
   // Memoize path resolution: parents are themselves traced files and a popular
   // module is the parent of many files, so the same path would otherwise be
   // `realpath`'d many times over.
@@ -757,7 +773,7 @@ async function resolveTracedFiles(
           return;
         }
         const path = await resolve1(_path);
-        if (!path?.includes("node_modules")) {
+        if (!path?.includes("node_modules") || path === execPath) {
           return;
         }
         // Skip files already assigned to a package (e.g. by the primary trace)
