@@ -544,9 +544,10 @@ export async function traceNodeModules(
     });
   };
 
-  // Parent packages (`name@version`) of a version, each with the install paths its files import it from
+  // Parent packages (`name@version`) of a version, each with the subpaths it is linked at in their output
   const findPackageParents = (pkg: TracedPackage, version: string) => {
     const parents = new Map<string, Set<string>>();
+    const seen = new Set<string>();
     for (const path of pkg.versions[version]!.files) {
       const file = tracedFiles[path];
       for (const parentPath of file?.parents || []) {
@@ -555,11 +556,18 @@ export async function traceNodeModules(
           continue;
         }
         const parentPkg = `${parentFile.pkgName}@${parentFile.pkgVersion}`;
-        let paths = parents.get(parentPkg);
-        if (!paths) {
-          parents.set(parentPkg, (paths = new Set()));
+        let subpaths = parents.get(parentPkg);
+        if (!subpaths) {
+          parents.set(parentPkg, (subpaths = new Set()));
         }
-        paths.add(file!.pkgPath);
+        // Relative to the install of the parent that imports it: one version can be installed at several paths
+        const key = `${parentFile.pkgPath}\0${file!.pkgPath}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          const parentFiles =
+            tracedPackages[parentFile.pkgName]?.versions[parentFile.pkgVersion!]?.files || [];
+          subpaths.add(linkSubpath(pkg.name, file!.pkgPath, parentFile.pkgPath, parentFiles));
+        }
       }
     }
     return parents;
@@ -664,11 +672,9 @@ export async function traceNodeModules(
         // Write each version into node_modules/.nf3/{name}@{version}
         await writePackage(pkgName, version, `.nf3/${pkgName}@${version}`);
         // Link to parent packages, at each place their files import this version from
-        for (const [parentPkg, paths] of parents) {
+        for (const [parentPkg, subpaths] of parents) {
           const parentPkgName = parentPkg.replace(/@[^@]+$/, "");
-          const parent =
-            tracedPackages[parentPkgName]?.versions[parentPkg.slice(parentPkgName.length + 1)];
-          for (const subpath of new Set([...paths].map((p) => linkSubpath(pkgName, p, parent)))) {
+          for (const subpath of subpaths) {
             links.push([
               `.nf3/${pkgName}@${version}`,
               multiVersionPkgs[parentPkgName]
@@ -764,7 +770,13 @@ async function resolveTracedFiles(
   const hasPackageJSON = (dir: string): Promise<boolean> => {
     let cached = hasPackageJSONCache.get(dir);
     if (!cached) {
-      cached = isFile(join(dir, "package.json"));
+      // A file directly in `node_modules` (`ENOTDIR`) has no `package.json` either.
+      cached = isFile(join(dir, "package.json")).catch((error) => {
+        if (error?.code === "ENOTDIR") {
+          return false;
+        }
+        throw error;
+      });
       hasPackageJSONCache.set(dir, cached);
     }
     return cached;
@@ -1063,20 +1075,21 @@ async function parseOwningNodeModulePath(
 function linkSubpath(
   name: string,
   depPath: string,
-  parent: { path: string; files: string[] } | undefined,
+  parentPath: string,
+  parentFiles: string[],
 ): string {
   const fallback = `node_modules/${name}`;
   // Paths are normalized (pathe), so a prefix check tells whether it is installed inside the parent.
-  if (!parent || !depPath.startsWith(`${parent.path}/`)) {
+  if (!depPath.startsWith(`${parentPath}/`)) {
     return fallback;
   }
-  const subpath = depPath.slice(parent.path.length + 1);
+  const subpath = depPath.slice(parentPath.length + 1);
   if (subpath === fallback || !subpath.endsWith(`/${fallback}`)) {
     return fallback;
   }
   // The folder holding it must be part of the parent itself, not another package installed inside it.
-  const ownerDir = `${parent!.path}/${subpath.slice(0, -fallback.length)}`;
-  return parent!.files.some((file) => file.startsWith(ownerDir)) ? subpath : fallback;
+  const ownerDir = `${parentPath}/${subpath.slice(0, -fallback.length)}`;
+  return parentFiles.some((file) => file.startsWith(ownerDir)) ? subpath : fallback;
 }
 
 async function isFile(file: string) {
