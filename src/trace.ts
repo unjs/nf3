@@ -544,32 +544,29 @@ export async function traceNodeModules(
     });
   };
 
-  // Utility to find package parents
+  // Parent packages (`name@version`) of a version, each with the install paths its files import it from
   const findPackageParents = (pkg: TracedPackage, version: string) => {
-    // Try to find parent packages
-    const versionFiles = pkg.versions[version]!.files.map((path) => tracedFiles[path]).filter(
-      (x): x is TracedFile => x !== undefined,
-    );
-    const parentPkgs = [
-      ...new Set(
-        versionFiles.flatMap((file) =>
-          file.parents
-            .map((parentPath) => {
-              const parentFile = tracedFiles[parentPath];
-              if (!parentFile || parentFile!.pkgName === pkg.name) {
-                return null;
-              }
-              return `${parentFile!.pkgName}@${parentFile!.pkgVersion}`;
-            })
-            .filter(Boolean),
-        ) as string[],
-      ),
-    ];
-    return parentPkgs;
+    const parents = new Map<string, Set<string>>();
+    for (const path of pkg.versions[version]!.files) {
+      const file = tracedFiles[path];
+      for (const parentPath of file?.parents || []) {
+        const parentFile = tracedFiles[parentPath];
+        if (!parentFile || parentFile.pkgName === pkg.name) {
+          continue;
+        }
+        const parentPkg = `${parentFile.pkgName}@${parentFile.pkgVersion}`;
+        let paths = parents.get(parentPkg);
+        if (!paths) {
+          parents.set(parentPkg, (paths = new Set()));
+        }
+        paths.add(file!.pkgPath);
+      }
+    }
+    return parents;
   };
 
   // Analyze dependency tree
-  const multiVersionPkgs: Record<string, { [version: string]: string[] }> = {};
+  const multiVersionPkgs: Record<string, { [version: string]: Map<string, Set<string>> }> = {};
   const singleVersionPackages: string[] = [];
   for (const tracedPackage of Object.values(tracedPackages)) {
     const versions = Object.keys(tracedPackage.versions);
@@ -632,8 +629,8 @@ export async function traceNodeModules(
         ((await readJSON(join(rootPkgDir, "package.json")).catch(() => null))?.version || "0.0.0");
       const versionEntries = Object.entries(pkgVersions).sort(([v1, p1], [v2, p2]) => {
         // 1. Most dependants to be hoisted (0 parents = root-level = most implicit dependants)
-        const d1 = p1.length === 0 ? Infinity : p1.length;
-        const d2 = p2.length === 0 ? Infinity : p2.length;
+        const d1 = p1.size === 0 ? Infinity : p1.size;
+        const d2 = p2.size === 0 ? Infinity : p2.size;
         if (d1 !== d2) {
           return d2 - d1;
         }
@@ -663,30 +660,14 @@ export async function traceNodeModules(
       // Link the hoisted version to the top level (for indirect bundle deps),
       // replacing any stale link or copy from a previous build.
       links.push([`.nf3/${pkgName}@${versionEntries[0]![0]}`, pkgName, true]);
-      for (const [version, parentPkgs] of versionEntries) {
+      for (const [version, parents] of versionEntries) {
         // Write each version into node_modules/.nf3/{name}@{version}
         await writePackage(pkgName, version, `.nf3/${pkgName}@${version}`);
         // Link to parent packages, at each place their files import this version from
-        const importedFrom = new Map<string, Set<string>>();
-        for (const file of pkg.versions[version]!.files) {
-          const tracedFile = tracedFiles[file];
-          for (const parentPath of tracedFile?.parents || []) {
-            const parentFile = tracedFiles[parentPath];
-            if (parentFile && parentFile.pkgName !== pkgName) {
-              const parentPkg = `${parentFile.pkgName}@${parentFile.pkgVersion}`;
-              let paths = importedFrom.get(parentPkg);
-              if (!paths) {
-                importedFrom.set(parentPkg, (paths = new Set()));
-              }
-              paths.add(tracedFile!.pkgPath);
-            }
-          }
-        }
-        for (const parentPkg of parentPkgs) {
+        for (const [parentPkg, paths] of parents) {
           const parentPkgName = parentPkg.replace(/@[^@]+$/, "");
           const parent =
             tracedPackages[parentPkgName]?.versions[parentPkg.slice(parentPkgName.length + 1)];
-          const paths = importedFrom.get(parentPkg) || [pkg.versions[version]!.path];
           for (const subpath of new Set([...paths].map((p) => linkSubpath(pkgName, p, parent)))) {
             links.push([
               `.nf3/${pkgName}@${version}`,
@@ -1085,8 +1066,12 @@ function linkSubpath(
   parent: { path: string; files: string[] } | undefined,
 ): string {
   const fallback = `node_modules/${name}`;
-  const subpath = parent ? relative(parent.path, depPath) : fallback;
-  if (subpath === fallback || !subpath.endsWith(`/${fallback}`) || subpath.startsWith("..")) {
+  // Paths are normalized (pathe), so a prefix check tells whether it is installed inside the parent.
+  if (!parent || !depPath.startsWith(`${parent.path}/`)) {
+    return fallback;
+  }
+  const subpath = depPath.slice(parent.path.length + 1);
+  if (subpath === fallback || !subpath.endsWith(`/${fallback}`)) {
     return fallback;
   }
   // The folder holding it must be part of the parent itself, not another package installed inside it.
