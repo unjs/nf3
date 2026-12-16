@@ -454,7 +454,8 @@ export async function traceNodeModules(
     await Promise.all(
       pkg.versions[version]!.files.map((src) =>
         limitFS(async () => {
-          const { subpath } = parseNodeModulePath(src);
+          // Traced files carry the subpath within the package that owns them (see `parseOwningNodeModulePath`).
+          const subpath = tracedFiles[src]?.subpath ?? parseNodeModulePath(src).subpath;
           if (!subpath || copiedSubpaths.has(subpath)) {
             return;
           }
@@ -543,32 +544,37 @@ export async function traceNodeModules(
     });
   };
 
-  // Utility to find package parents
+  // Parent packages (`name@version`) of a version, each with the subpaths it is linked at in their output
   const findPackageParents = (pkg: TracedPackage, version: string) => {
-    // Try to find parent packages
-    const versionFiles = pkg.versions[version]!.files.map((path) => tracedFiles[path]).filter(
-      (x): x is TracedFile => x !== undefined,
-    );
-    const parentPkgs = [
-      ...new Set(
-        versionFiles.flatMap((file) =>
-          file.parents
-            .map((parentPath) => {
-              const parentFile = tracedFiles[parentPath];
-              if (!parentFile || parentFile!.pkgName === pkg.name) {
-                return null;
-              }
-              return `${parentFile!.pkgName}@${parentFile!.pkgVersion}`;
-            })
-            .filter(Boolean),
-        ) as string[],
-      ),
-    ];
-    return parentPkgs;
+    const parents = new Map<string, Set<string>>();
+    const seen = new Set<string>();
+    for (const path of pkg.versions[version]!.files) {
+      const file = tracedFiles[path];
+      for (const parentPath of file?.parents || []) {
+        const parentFile = tracedFiles[parentPath];
+        if (!parentFile || parentFile.pkgName === pkg.name) {
+          continue;
+        }
+        const parentPkg = `${parentFile.pkgName}@${parentFile.pkgVersion}`;
+        let subpaths = parents.get(parentPkg);
+        if (!subpaths) {
+          parents.set(parentPkg, (subpaths = new Set()));
+        }
+        // Relative to the install of the parent that imports it: one version can be installed at several paths
+        const key = `${parentFile.pkgPath}\0${file!.pkgPath}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          const parentFiles =
+            tracedPackages[parentFile.pkgName]?.versions[parentFile.pkgVersion!]?.files || [];
+          subpaths.add(linkSubpath(pkg.name, file!.pkgPath, parentFile.pkgPath, parentFiles));
+        }
+      }
+    }
+    return parents;
   };
 
   // Analyze dependency tree
-  const multiVersionPkgs: Record<string, { [version: string]: string[] }> = {};
+  const multiVersionPkgs: Record<string, { [version: string]: Map<string, Set<string>> }> = {};
   const singleVersionPackages: string[] = [];
   for (const tracedPackage of Object.values(tracedPackages)) {
     const versions = Object.keys(tracedPackage.versions);
@@ -631,8 +637,8 @@ export async function traceNodeModules(
         ((await readJSON(join(rootPkgDir, "package.json")).catch(() => null))?.version || "0.0.0");
       const versionEntries = Object.entries(pkgVersions).sort(([v1, p1], [v2, p2]) => {
         // 1. Most dependants to be hoisted (0 parents = root-level = most implicit dependants)
-        const d1 = p1.length === 0 ? Infinity : p1.length;
-        const d2 = p2.length === 0 ? Infinity : p2.length;
+        const d1 = p1.size === 0 ? Infinity : p1.size;
+        const d2 = p2.size === 0 ? Infinity : p2.size;
         if (d1 !== d2) {
           return d2 - d1;
         }
@@ -662,18 +668,20 @@ export async function traceNodeModules(
       // Link the hoisted version to the top level (for indirect bundle deps),
       // replacing any stale link or copy from a previous build.
       links.push([`.nf3/${pkgName}@${versionEntries[0]![0]}`, pkgName, true]);
-      for (const [version, parentPkgs] of versionEntries) {
+      for (const [version, parents] of versionEntries) {
         // Write each version into node_modules/.nf3/{name}@{version}
         await writePackage(pkgName, version, `.nf3/${pkgName}@${version}`);
-        // Link to parent packages
-        for (const parentPkg of parentPkgs) {
+        // Link to parent packages, at each place their files import this version from
+        for (const [parentPkg, subpaths] of parents) {
           const parentPkgName = parentPkg.replace(/@[^@]+$/, "");
-          links.push([
-            `.nf3/${pkgName}@${version}`,
-            multiVersionPkgs[parentPkgName]
-              ? `.nf3/${parentPkg}/node_modules/${pkgName}`
-              : `${parentPkgName}/node_modules/${pkgName}`,
-          ]);
+          for (const subpath of subpaths) {
+            links.push([
+              `.nf3/${pkgName}@${version}`,
+              multiVersionPkgs[parentPkgName]
+                ? `.nf3/${parentPkg}/${subpath}`
+                : `${parentPkgName}/${subpath}`,
+            ]);
+          }
         }
       }
     }),
@@ -758,6 +766,21 @@ async function resolveTracedFiles(
   // module is the parent of many files, so the same path would otherwise be
   // `realpath`'d many times over.
   const resolveCache = new Map<string, Promise<string | undefined>>();
+  const hasPackageJSONCache = new Map<string, Promise<boolean>>();
+  const hasPackageJSON = (dir: string): Promise<boolean> => {
+    let cached = hasPackageJSONCache.get(dir);
+    if (!cached) {
+      // A file directly in `node_modules` (`ENOTDIR`) has no `package.json` either.
+      cached = isFile(join(dir, "package.json")).catch((error) => {
+        if (error?.code === "ENOTDIR") {
+          return false;
+        }
+        throw error;
+      });
+      hasPackageJSONCache.set(dir, cached);
+    }
+    return cached;
+  };
   const resolve1 = (p: string): Promise<string | undefined> => {
     let cached = resolveCache.get(p);
     if (!cached) {
@@ -784,7 +807,11 @@ async function resolveTracedFiles(
         if (!(await isFile(path))) {
           return;
         }
-        const { dir: baseDir, name: pkgName, subpath } = parseNodeModulePath(path);
+        const {
+          dir: baseDir,
+          name: pkgName,
+          subpath,
+        } = await parseOwningNodeModulePath(path, hasPackageJSON);
         if (!baseDir || !pkgName) {
           return;
         }
@@ -1006,6 +1033,63 @@ async function listPkgFiles(dir: string): Promise<string[]> {
     }
   }
   return files;
+}
+
+/**
+ * `parseNodeModulePath` for the package that owns `path`. A `node_modules/<name>` folder without its own
+ * `package.json` inside another package's files (e.g. a dependency an unbundled build keeps in
+ * `dist/node_modules`) belongs to that package, so its files keep their place under it and its relative imports
+ * still resolve.
+ */
+async function parseOwningNodeModulePath(
+  path: string,
+  hasPackageJSON: (dir: string) => Promise<boolean>,
+): Promise<{ dir?: string; name?: string; subpath?: string }> {
+  const parsed = parseNodeModulePath(path);
+  let { dir, name } = parsed;
+  // `<pkg>/node_modules/<name>` (or `.pnpm/<id>/node_modules/<name>`) is an install location other packages
+  // resolve from too: keep it a package. Checked first, as it needs no fs access and covers most paths.
+  const outerOf = (dir: string) => {
+    const outer = parseNodeModulePath(dir.replace(/[\\/]node_modules[\\/]$/, ""));
+    return outer.subpath && !outer.name!.startsWith(".") ? outer : undefined;
+  };
+  if (!dir || !outerOf(dir)) {
+    return parsed;
+  }
+  while (dir && name && !(await hasPackageJSON(join(dir, name)))) {
+    const outer = outerOf(dir);
+    if (!outer) {
+      return parsed;
+    }
+    ({ dir, name } = outer);
+  }
+  // The nearest folder with a `package.json` owns it (the folder itself when it has one).
+  return dir === parsed.dir ? parsed : { dir, name, subpath: relative(join(dir!, name!), path) };
+}
+
+/**
+ * Where a dependency is linked in its parent's output: the place it has in the parent's own tree when it is
+ * installed inside a folder the parent owns (e.g. under a vendored `dist/node_modules/<x>/node_modules`), else
+ * `node_modules/<name>`.
+ */
+function linkSubpath(
+  name: string,
+  depPath: string,
+  parentPath: string,
+  parentFiles: string[],
+): string {
+  const fallback = `node_modules/${name}`;
+  // Paths are normalized (pathe), so a prefix check tells whether it is installed inside the parent.
+  if (!depPath.startsWith(`${parentPath}/`)) {
+    return fallback;
+  }
+  const subpath = depPath.slice(parentPath.length + 1);
+  if (subpath === fallback || !subpath.endsWith(`/${fallback}`)) {
+    return fallback;
+  }
+  // The folder holding it must be part of the parent itself, not another package installed inside it.
+  const ownerDir = `${parentPath}/${subpath.slice(0, -fallback.length)}`;
+  return parentFiles.some((file) => file.startsWith(ownerDir)) ? subpath : fallback;
 }
 
 async function isFile(file: string) {

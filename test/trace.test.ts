@@ -191,6 +191,77 @@ describe("traceNodeModules", () => {
     });
   });
 
+  it("keeps a folder under a package's own node_modules without package.json in that package", async () => {
+    const input = fileURLToPath(new URL("fixture/vendored.mjs", import.meta.url));
+    const outDir = fileURLToPath(new URL("dist/vendored", import.meta.url));
+
+    await rm(outDir, { recursive: true, force: true });
+    await mkdir(outDir, { recursive: true });
+    await cp(input, `${outDir}/vendored.mjs`);
+
+    const layout = await traceNodeModules([input], { outDir });
+
+    await expect(import(`${outDir}/vendored.mjs`)).resolves.toMatchObject({
+      default: "@fixture/vendored-lib+helper+single",
+    });
+    expect(layout.packages.helper).toBeUndefined();
+    await expect(stat(path.join(outDir, "node_modules", "helper"))).rejects.toThrow();
+  });
+
+  it("links a vendored folder's own dependency inside that folder", async () => {
+    const input = fileURLToPath(new URL("fixture/vendored-mv.mjs", import.meta.url));
+    const outDir = fileURLToPath(new URL("dist/vendored-mv", import.meta.url));
+
+    await rm(outDir, { recursive: true, force: true });
+    await mkdir(outDir, { recursive: true });
+    await cp(input, `${outDir}/vendored-mv.mjs`);
+
+    await traceNodeModules([input], { outDir });
+
+    await expect(import(`${outDir}/vendored-mv.mjs`)).resolves.toMatchObject({
+      default: {
+        own: "@fixture/vendored-dep@2.0.0",
+        helper: "@fixture/vendored-dep@1.0.0",
+        helper2: "@fixture/vendored-dep@1.0.0",
+      },
+    });
+  });
+
+  it("links vendored dependencies of each install of the same package version", async () => {
+    const input = fileURLToPath(new URL("fixture/vendored-mv-dup.mjs", import.meta.url));
+    const outDir = fileURLToPath(new URL("dist/vendored-mv-dup", import.meta.url));
+
+    await rm(outDir, { recursive: true, force: true });
+    await mkdir(outDir, { recursive: true });
+    await cp(input, `${outDir}/vendored-mv-dup.mjs`);
+
+    await traceNodeModules([input], { outDir });
+
+    const expected = {
+      own: "@fixture/vendored-dep@2.0.0",
+      helper: "@fixture/vendored-dep@1.0.0",
+      helper2: "@fixture/vendored-dep@1.0.0",
+    };
+    await expect(import(`${outDir}/vendored-mv-dup.mjs`)).resolves.toMatchObject({
+      default: { top: expected, nested: expected },
+    });
+  });
+
+  it("keeps a folder without package.json at an install position reachable by its siblings", async () => {
+    const input = fileURLToPath(new URL("fixture/sibling.mjs", import.meta.url));
+    const outDir = fileURLToPath(new URL("dist/sibling", import.meta.url));
+
+    await rm(outDir, { recursive: true, force: true });
+    await mkdir(outDir, { recursive: true });
+    await cp(input, `${outDir}/sibling.mjs`);
+
+    await traceNodeModules([input], { outDir });
+
+    await expect(import(`${outDir}/sibling.mjs`)).resolves.toMatchObject({
+      default: "consumer+sibling-helper",
+    });
+  });
+
   it("traceNodeModules with fullTraceInclude", async () => {
     const input = fileURLToPath(new URL("fixture/index.mjs", import.meta.url));
     const outDir = fileURLToPath(new URL("dist/trace", import.meta.url));
