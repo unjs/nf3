@@ -669,10 +669,9 @@ export async function traceNodeModules(
         // Link to parent packages
         for (const parentPkg of parentPkgs) {
           const parentPkgName = parentPkg.replace(/@[^@]+$/, "");
-          const parentPath =
-            tracedPackages[parentPkgName]?.versions[parentPkg.slice(parentPkgName.length + 1)]
-              ?.path;
-          const subpath = linkSubpath(pkgName, pkg.versions[version]!.path, parentPath);
+          const parent =
+            tracedPackages[parentPkgName]?.versions[parentPkg.slice(parentPkgName.length + 1)];
+          const subpath = linkSubpath(pkgName, pkg.versions[version]!.path, parent);
           links.push([
             `.nf3/${pkgName}@${version}`,
             multiVersionPkgs[parentPkgName]
@@ -1035,30 +1034,35 @@ async function parseOwningNodeModulePath(
   path: string,
   hasPackageJSON: (dir: string) => Promise<boolean>,
 ): Promise<{ dir?: string; name?: string; subpath?: string }> {
-  let parsed = parseNodeModulePath(path);
-  while (parsed.dir && parsed.name && !(await hasPackageJSON(join(parsed.dir, parsed.name)))) {
-    const outer = parseNodeModulePath(parsed.dir.replace(/[\\/]node_modules[\\/]$/, ""));
-    if (!outer.dir || !outer.name) {
-      break;
-    }
-    parsed = { ...outer, subpath: relative(join(outer.dir, outer.name), path) };
+  const parsed = parseNodeModulePath(path);
+  let { dir, name } = parsed;
+  while (dir && name && !(await hasPackageJSON(join(dir, name)))) {
+    ({ dir, name } = parseNodeModulePath(dir.replace(/[\\/]node_modules[\\/]$/, "")));
   }
-  return parsed;
+  // Without an enclosing package that has a `package.json` (e.g. only `.pnpm` above it), keep the folder as is.
+  return dir && name && dir !== parsed.dir
+    ? { dir, name, subpath: relative(join(dir, name), path) }
+    : parsed;
 }
 
 /**
  * Where a dependency is linked in its parent's output: the place it has in the parent's own tree when it is
- * installed inside it (e.g. under a vendored `dist/node_modules/<x>/node_modules`), else `node_modules/<name>`.
+ * installed inside a folder the parent owns (e.g. under a vendored `dist/node_modules/<x>/node_modules`), else
+ * `node_modules/<name>`.
  */
-function linkSubpath(name: string, depPath: string, parentPath: string | undefined): string {
+function linkSubpath(
+  name: string,
+  depPath: string,
+  parent: { path: string; files: string[] } | undefined,
+): string {
   const fallback = `node_modules/${name}`;
-  if (!parentPath) {
+  const subpath = parent ? relative(parent.path, depPath) : fallback;
+  if (subpath === fallback || !subpath.endsWith(`/${fallback}`) || subpath.startsWith("..")) {
     return fallback;
   }
-  const subpath = relative(parentPath, depPath);
-  return !subpath.startsWith("..") && !isAbsolute(subpath) && subpath.endsWith(fallback)
-    ? subpath
-    : fallback;
+  // The folder holding it must be part of the parent itself, not another package installed inside it.
+  const ownerDir = `${parent!.path}/${subpath.slice(0, -fallback.length)}`;
+  return parent!.files.some((file) => file.startsWith(ownerDir)) ? subpath : fallback;
 }
 
 async function isFile(file: string) {
