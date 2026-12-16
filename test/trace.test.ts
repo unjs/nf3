@@ -219,7 +219,26 @@ describe("traceNodeModules", () => {
     await traceNodeModules([input], { outDir });
 
     await expect(import(`${outDir}/vendored-mv.mjs`)).resolves.toMatchObject({
-      default: { own: "@fixture/vendored-dep@2.0.0", helper: "@fixture/vendored-dep@1.0.0" },
+      default: {
+        own: "@fixture/vendored-dep@2.0.0",
+        helper: "@fixture/vendored-dep@1.0.0",
+        helper2: "@fixture/vendored-dep@1.0.0",
+      },
+    });
+  });
+
+  it("keeps a folder without package.json at an install position reachable by its siblings", async () => {
+    const input = fileURLToPath(new URL("fixture/sibling.mjs", import.meta.url));
+    const outDir = fileURLToPath(new URL("dist/sibling", import.meta.url));
+
+    await rm(outDir, { recursive: true, force: true });
+    await mkdir(outDir, { recursive: true });
+    await cp(input, `${outDir}/sibling.mjs`);
+
+    await traceNodeModules([input], { outDir });
+
+    await expect(import(`${outDir}/sibling.mjs`)).resolves.toMatchObject({
+      default: "consumer+sibling-helper",
     });
   });
 

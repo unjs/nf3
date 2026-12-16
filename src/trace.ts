@@ -666,18 +666,35 @@ export async function traceNodeModules(
       for (const [version, parentPkgs] of versionEntries) {
         // Write each version into node_modules/.nf3/{name}@{version}
         await writePackage(pkgName, version, `.nf3/${pkgName}@${version}`);
-        // Link to parent packages
+        // Link to parent packages, at each place their files import this version from
+        const importedFrom = new Map<string, Set<string>>();
+        for (const file of pkg.versions[version]!.files) {
+          const tracedFile = tracedFiles[file];
+          for (const parentPath of tracedFile?.parents || []) {
+            const parentFile = tracedFiles[parentPath];
+            if (parentFile && parentFile.pkgName !== pkgName) {
+              const parentPkg = `${parentFile.pkgName}@${parentFile.pkgVersion}`;
+              let paths = importedFrom.get(parentPkg);
+              if (!paths) {
+                importedFrom.set(parentPkg, (paths = new Set()));
+              }
+              paths.add(tracedFile!.pkgPath);
+            }
+          }
+        }
         for (const parentPkg of parentPkgs) {
           const parentPkgName = parentPkg.replace(/@[^@]+$/, "");
           const parent =
             tracedPackages[parentPkgName]?.versions[parentPkg.slice(parentPkgName.length + 1)];
-          const subpath = linkSubpath(pkgName, pkg.versions[version]!.path, parent);
-          links.push([
-            `.nf3/${pkgName}@${version}`,
-            multiVersionPkgs[parentPkgName]
-              ? `.nf3/${parentPkg}/${subpath}`
-              : `${parentPkgName}/${subpath}`,
-          ]);
+          const paths = importedFrom.get(parentPkg) || [pkg.versions[version]!.path];
+          for (const subpath of new Set([...paths].map((p) => linkSubpath(pkgName, p, parent)))) {
+            links.push([
+              `.nf3/${pkgName}@${version}`,
+              multiVersionPkgs[parentPkgName]
+                ? `.nf3/${parentPkg}/${subpath}`
+                : `${parentPkgName}/${subpath}`,
+            ]);
+          }
         }
       }
     }),
@@ -1027,8 +1044,9 @@ async function listPkgFiles(dir: string): Promise<string[]> {
 
 /**
  * `parseNodeModulePath` for the package that owns `path`. A `node_modules/<name>` folder without its own
- * `package.json` inside another package (e.g. a dependency an unbundled build keeps in `dist/node_modules`)
- * belongs to that package, so its files keep their place under it and its relative imports still resolve.
+ * `package.json` inside another package's files (e.g. a dependency an unbundled build keeps in
+ * `dist/node_modules`) belongs to that package, so its files keep their place under it and its relative imports
+ * still resolve.
  */
 async function parseOwningNodeModulePath(
   path: string,
@@ -1037,7 +1055,12 @@ async function parseOwningNodeModulePath(
   const parsed = parseNodeModulePath(path);
   let { dir, name } = parsed;
   while (dir && name && !(await hasPackageJSON(join(dir, name)))) {
-    ({ dir, name } = parseNodeModulePath(dir.replace(/[\\/]node_modules[\\/]$/, "")));
+    const outer = parseNodeModulePath(dir.replace(/[\\/]node_modules[\\/]$/, ""));
+    // `<pkg>/node_modules/<name>` is an install location other packages resolve from too: keep it a package.
+    if (!outer.subpath) {
+      return parsed;
+    }
+    ({ dir, name } = outer);
   }
   // Without an enclosing package that has a `package.json` (e.g. only `.pnpm` above it), keep the folder as is.
   return dir && name && dir !== parsed.dir
