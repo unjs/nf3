@@ -1054,18 +1054,24 @@ async function parseOwningNodeModulePath(
 ): Promise<{ dir?: string; name?: string; subpath?: string }> {
   const parsed = parseNodeModulePath(path);
   let { dir, name } = parsed;
-  while (dir && name && !(await hasPackageJSON(join(dir, name)))) {
+  // `<pkg>/node_modules/<name>` (or `.pnpm/<id>/node_modules/<name>`) is an install location other packages
+  // resolve from too: keep it a package. Checked first, as it needs no fs access and covers most paths.
+  const outerOf = (dir: string) => {
     const outer = parseNodeModulePath(dir.replace(/[\\/]node_modules[\\/]$/, ""));
-    // `<pkg>/node_modules/<name>` is an install location other packages resolve from too: keep it a package.
-    if (!outer.subpath) {
+    return outer.subpath && !outer.name!.startsWith(".") ? outer : undefined;
+  };
+  if (!dir || !outerOf(dir)) {
+    return parsed;
+  }
+  while (dir && name && !(await hasPackageJSON(join(dir, name)))) {
+    const outer = outerOf(dir);
+    if (!outer) {
       return parsed;
     }
     ({ dir, name } = outer);
   }
-  // Without an enclosing package that has a `package.json` (e.g. only `.pnpm` above it), keep the folder as is.
-  return dir && name && dir !== parsed.dir
-    ? { dir, name, subpath: relative(join(dir, name), path) }
-    : parsed;
+  // The nearest folder with a `package.json` owns it (the folder itself when it has one).
+  return dir === parsed.dir ? parsed : { dir, name, subpath: relative(join(dir!, name!), path) };
 }
 
 /**
