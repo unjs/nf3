@@ -12,6 +12,7 @@ import {
   writeJSON,
 } from "./_utils.ts";
 
+import type { Stats } from "node:fs";
 import type { NodeFileTraceOptions } from "@vercel/nft";
 import type { PackageJson } from "pkg-types";
 import type { ExternalsTraceOptions, TracedFile, TracedLayout, TracedPackage } from "./types.ts";
@@ -26,6 +27,8 @@ const { nodeFileTrace, resolve: nftResolve } = nft;
 export const DEFAULT_CONDITIONS = ["node", "import", "default"];
 
 const JS_FILE_RE = /\.(?:c|m)?js$/;
+const SOURCE_FILE_RE = /\.(?:[cm]?[jt]s|[jt]sx|json)$/i;
+const BINARY_PROBE_BYTES = 4096;
 
 // Bounds concurrent filesystem operations (copy/read/write) to avoid EMFILE
 // while still overlapping I/O latency across the many small files we copy.
@@ -92,17 +95,27 @@ export async function traceNodeModules(
     }
   };
 
-  // Trace used files using nft
-  const traceResult = await nodeFileTrace([...allInput], nftOptions);
-
-  await opts?.hooks?.traceResult?.(traceResult);
-
   // The running Node.js binary. When Node.js is installed as a package (pnpm
   // runtime / `devEngines.runtime`) it lives inside `node_modules`, and a traced
   // package referencing it would make nft emit the build's own executable as an
   // asset. Compared by realpath, so symlinked (pnpm) references match too.
   // https://github.com/nitrojs/nitro/pull/5294
   const execPath = await resolveTracedPath(base, process.execPath).catch(() => undefined);
+  const execPaths = execPath
+    ? [execPath, normalize(process.execPath)]
+    : [normalize(process.execPath)];
+
+  // Skip reading `process.execPath` and binary assets as UTF-8: nft routes
+  // extensionless assets (e.g. `/proc/self/exe`, native binaries) into `emitDependency`.
+  const limitProbe = createLimiter(FS_CONCURRENCY);
+  nftOptions.readFile ??= function (this: NftJobLike, filePath: string) {
+    return readTraceFile(this, filePath, execPaths, limitProbe);
+  };
+
+  // Trace used files using nft
+  const traceResult = await nodeFileTrace([...allInput], nftOptions);
+
+  await opts?.hooks?.traceResult?.(traceResult);
 
   // Resolve traced files
   const tracedFiles = await resolveTracedFiles(traceResult, base, { execPath });
@@ -1090,6 +1103,89 @@ function linkSubpath(
   // The folder holding it must be part of the parent itself, not another package installed inside it.
   const ownerDir = `${parentPath}/${subpath.slice(0, -fallback.length)}`;
   return parentFiles.some((file) => file.startsWith(ownerDir)) ? subpath : fallback;
+}
+
+type NftJobLike = {
+  stat?: (path: string) => Promise<Stats | null>;
+  cachedFileSystem?: {
+    readFile?: (path: string) => Promise<string | null>;
+  };
+};
+
+function isSamePath(filePath: string, target: string): boolean {
+  const normalized = normalize(filePath);
+  return isWindows ? normalized.toLowerCase() === target.toLowerCase() : normalized === target;
+}
+
+function defaultReadFile(job: NftJobLike | undefined, filePath: string): Promise<string | null> {
+  if (job?.cachedFileSystem?.readFile) {
+    return job.cachedFileSystem.readFile(filePath);
+  }
+  return fsp.readFile(filePath, "utf8").catch((error: any) => {
+    if (error?.code === "ENOENT" || error?.code === "EISDIR") {
+      return null;
+    }
+    throw error;
+  });
+}
+
+async function readTraceFile(
+  job: NftJobLike | undefined,
+  filePath: string,
+  execPaths: string[],
+  limitProbe: ReturnType<typeof createLimiter>,
+): Promise<string | null> {
+  if (SOURCE_FILE_RE.test(filePath)) {
+    return defaultReadFile(job, filePath);
+  }
+  if (execPaths.some((p) => isSamePath(filePath, p))) {
+    return "";
+  }
+  const stats = await (job?.stat
+    ? job.stat(filePath)
+    : fsp.stat(filePath).catch((error: any) => {
+        if (error?.code === "ENOENT") {
+          return null;
+        }
+        throw error;
+      }));
+  if (!stats || stats.isDirectory()) {
+    return null;
+  }
+  if (!stats.isFile() || stats.size === 0) {
+    return "";
+  }
+  return limitProbe(async () => {
+    let fh: fsp.FileHandle | undefined;
+    try {
+      fh = await fsp.open(filePath, "r");
+      const probeSize = Math.min(BINARY_PROBE_BYTES, stats.size);
+      const head = Buffer.allocUnsafe(probeSize);
+      const { bytesRead } = await fh.read(head, 0, probeSize, null);
+      if (bytesRead === 0) {
+        return "";
+      }
+      const slice = head.subarray(0, bytesRead);
+      if (slice.includes(0)) {
+        return "";
+      }
+      if (bytesRead >= stats.size) {
+        return slice.toString("utf8");
+      }
+      const rest = await fh.readFile();
+      return Buffer.concat([slice, rest]).toString("utf8");
+    } catch (error: any) {
+      if (error?.code === "ENOENT" || error?.code === "EISDIR") {
+        return null;
+      }
+      if (error?.code === "ENXIO" || error?.code === "EOPNOTSUPP") {
+        return "";
+      }
+      throw error;
+    } finally {
+      await fh?.close();
+    }
+  });
 }
 
 async function isFile(file: string) {
