@@ -1,6 +1,6 @@
 import * as fsp from "node:fs/promises";
 import nft from "@vercel/nft";
-import { dirname, isAbsolute, join, normalize, relative, resolve } from "pathe";
+import { dirname, isAbsolute, join, normalize, parse, relative, resolve } from "pathe";
 import semverLt from "semver/functions/lt.js";
 import { resolveModulePath } from "exsolve";
 import {
@@ -51,7 +51,10 @@ export async function traceNodeModules(
   // follow-up transitive trace, and reason-path resolution (`resolveTracedPath`)
   // must all agree on it. Deriving it separately let an explicit `nft.base: ""`
   // reach `nodeFileTrace` while path resolution silently fell back to "/".
-  const base = opts.nft?.base ?? "/";
+  //
+  // Default to the filesystem root of `rootDir`. On Windows, "/" is the root of
+  // the *current* drive, and nft ignores files on a different drive than `base`.
+  const base = opts.nft?.base ?? (parse(rootDir).root || "/");
 
   // Shared nft options so the primary trace and the follow-up transitive trace
   // (for force-included packages, below) resolve modules identically.
