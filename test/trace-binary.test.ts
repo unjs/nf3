@@ -130,12 +130,14 @@ describe("skipping binary reads during trace", () => {
       "bin/tool": elfPayload,
       "mod.wasm": wasmPayload,
       "libvips.so.8.17.3": soPayload,
+      empty: "",
       "index.js": [
         `const fs = require("fs");`,
         `const path = require("path");`,
         `exports.tool = fs.readFileSync(path.join(__dirname, "bin/tool"));`,
         `exports.wasm = require("./mod.wasm");`,
         `exports.so = fs.readFileSync(path.join(__dirname, "libvips"));`,
+        `exports.empty = fs.readFileSync(path.join(__dirname, "empty"));`,
       ].join("\n"),
     });
     await symlink("libvips.so.8.17.3", join(rootDir, "node_modules/bin-pkg/libvips"));
@@ -152,6 +154,7 @@ describe("skipping binary reads during trace", () => {
       expect(probe?.bytesRead).toBeLessThanOrEqual(4096);
       expect(probe?.readRest).toBe(false);
     }
+    expect(probeCalls.some((c) => c.path.endsWith("/empty"))).toBe(false);
     expect(warnings).toEqual([]);
 
     const copiedTool = join(outDir, "node_modules/bin-pkg/bin/tool");

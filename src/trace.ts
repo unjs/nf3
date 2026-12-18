@@ -108,7 +108,7 @@ export async function traceNodeModules(
   // Skip reading `process.execPath` and binary assets as UTF-8: nft routes
   // extensionless assets (e.g. `/proc/self/exe`, native binaries) into `emitDependency`.
   const limitProbe = createLimiter(FS_CONCURRENCY);
-  nftOptions.readFile ??= function (this: NftJobLike, filePath: string) {
+  nftOptions.readFile ??= function (this: NftJob, filePath: string) {
     return readTraceFile(this, filePath, execPaths, limitProbe);
   };
 
@@ -1105,10 +1105,10 @@ function linkSubpath(
   return parentFiles.some((file) => file.startsWith(ownerDir)) ? subpath : fallback;
 }
 
-type NftJobLike = {
-  stat?: (path: string) => Promise<Stats | null>;
-  cachedFileSystem?: {
-    readFile?: (path: string) => Promise<string | null>;
+type NftJob = {
+  stat: (path: string) => Promise<Stats | null>;
+  cachedFileSystem: {
+    readFile: (path: string) => Promise<string | null>;
   };
 };
 
@@ -1117,38 +1117,19 @@ function isSamePath(filePath: string, target: string): boolean {
   return isWindows ? normalized.toLowerCase() === target.toLowerCase() : normalized === target;
 }
 
-function defaultReadFile(job: NftJobLike | undefined, filePath: string): Promise<string | null> {
-  if (job?.cachedFileSystem?.readFile) {
-    return job.cachedFileSystem.readFile(filePath);
-  }
-  return fsp.readFile(filePath, "utf8").catch((error: any) => {
-    if (error?.code === "ENOENT" || error?.code === "EISDIR") {
-      return null;
-    }
-    throw error;
-  });
-}
-
 async function readTraceFile(
-  job: NftJobLike | undefined,
+  job: NftJob,
   filePath: string,
   execPaths: string[],
   limitProbe: ReturnType<typeof createLimiter>,
 ): Promise<string | null> {
   if (SOURCE_FILE_RE.test(filePath)) {
-    return defaultReadFile(job, filePath);
+    return job.cachedFileSystem.readFile(filePath);
   }
   if (execPaths.some((p) => isSamePath(filePath, p))) {
     return "";
   }
-  const stats = await (job?.stat
-    ? job.stat(filePath)
-    : fsp.stat(filePath).catch((error: any) => {
-        if (error?.code === "ENOENT") {
-          return null;
-        }
-        throw error;
-      }));
+  const stats = await job.stat(filePath);
   if (!stats || stats.isDirectory()) {
     return null;
   }
@@ -1156,17 +1137,13 @@ async function readTraceFile(
     return "";
   }
   return limitProbe(async () => {
-    let fh: fsp.FileHandle | undefined;
+    const fh = await fsp.open(filePath, "r");
     try {
-      fh = await fsp.open(filePath, "r");
       const probeSize = Math.min(BINARY_PROBE_BYTES, stats.size);
       const head = Buffer.allocUnsafe(probeSize);
       const { bytesRead } = await fh.read(head, 0, probeSize, null);
-      if (bytesRead === 0) {
-        return "";
-      }
       const slice = head.subarray(0, bytesRead);
-      if (slice.includes(0)) {
+      if (bytesRead === 0 || slice.includes(0)) {
         return "";
       }
       if (bytesRead >= stats.size) {
@@ -1174,16 +1151,8 @@ async function readTraceFile(
       }
       const rest = await fh.readFile();
       return Buffer.concat([slice, rest]).toString("utf8");
-    } catch (error: any) {
-      if (error?.code === "ENOENT" || error?.code === "EISDIR") {
-        return null;
-      }
-      if (error?.code === "ENXIO" || error?.code === "EOPNOTSUPP") {
-        return "";
-      }
-      throw error;
     } finally {
-      await fh?.close();
+      await fh.close();
     }
   });
 }
