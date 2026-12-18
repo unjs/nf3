@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.4.5
+
+[compare changes](https://github.com/unjs/nf3/compare/v0.4.4...v0.4.5)
+
+### 🔥 Performance
+
+- **trace:** Skip reading process.execPath + binary files during trace ([#94](https://github.com/unjs/nf3/pull/94))
+
+### 🩹 Fixes
+
+- **trace:** Do not trace the running node executable ([#93](https://github.com/unjs/nf3/pull/93))
+- **trace:** Keep package.json-less node_modules folders in their owning package ([#92](https://github.com/unjs/nf3/pull/92))
+- **trace:** Use the drive of `rootDir` as default trace base ([#95](https://github.com/unjs/nf3/pull/95))
+
+### 🏡 Chore
+
+- Update deps ([07f87e1](https://github.com/unjs/nf3/commit/07f87e1))
+
+### ❤️ Contributors
+
+- Pi0x <x@pi0.io>
+- Pooya Parsa ([@pi0](https://github.com/pi0))
+- Daniel Roe ([@danielroe](https://github.com/danielroe))
+- Hazymoon ([@Ice-Hazymoon](https://github.com/Ice-Hazymoon))
+
 ## v0.4.4
 
 [compare changes](https://github.com/unjs/nf3/compare/v0.4.3...v0.4.4)
