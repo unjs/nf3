@@ -1143,7 +1143,9 @@ async function readTraceFile(
       const head = Buffer.allocUnsafe(probeSize);
       const { bytesRead } = await fh.read(head, 0, probeSize, null);
       const slice = head.subarray(0, bytesRead);
-      if (bytesRead === 0 || slice.includes(0)) {
+      // A NUL byte is valid in JS comments and strings, so always read `#!` scripts.
+      const isScript = slice.toString("latin1", 0, 2) === "#!";
+      if (bytesRead === 0 || (!isScript && slice.includes(0))) {
         return "";
       }
       if (bytesRead >= stats.size) {

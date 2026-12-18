@@ -170,6 +170,7 @@ describe("skipping binary reads during trace", () => {
     await writePkg(rootDir, "small-dep", { "index.js": `module.exports = "small";\n` });
     await writePkg(rootDir, "large-dep", { "index.js": `module.exports = "large";\n` });
     await writePkg(rootDir, "poly-dep", { "index.js": `module.exports = "poly";\n` });
+    await writePkg(rootDir, "nul-dep", { "index.js": `module.exports = "nul";\n` });
     await writePkg(rootDir, "bin-dep", { "index.js": `module.exports = "bin";\n` });
 
     const prefix = "#!/usr/bin/env node\n// ";
@@ -186,6 +187,7 @@ describe("skipping binary reads during trace", () => {
         `module.exports = require("poly-dep");`,
         "",
       ].join("\n"),
+      "bin/nul-cli": `#!/usr/bin/env node\n// \0\nmodule.exports = require("nul-dep");\n`,
       "worker.bin": `module.exports = require("bin-dep");\n`,
       "index.js": [
         `const fs = require("fs");`,
@@ -194,6 +196,7 @@ describe("skipping binary reads during trace", () => {
         `exports.b = fs.readFileSync(path.join(__dirname, "bin/large-cli"));`,
         `exports.c = require("./bin/poly-cli");`,
         `exports.d = require("./worker.bin");`,
+        `exports.e = require("./bin/nul-cli");`,
       ].join("\n"),
     });
     const entry = join(rootDir, "index.mjs");
@@ -206,5 +209,6 @@ describe("skipping binary reads during trace", () => {
     expect(existsSync(join(outDir, "node_modules/large-dep/index.js"))).toBe(true);
     expect(existsSync(join(outDir, "node_modules/poly-dep/index.js"))).toBe(true);
     expect(existsSync(join(outDir, "node_modules/bin-dep/index.js"))).toBe(true);
+    expect(existsSync(join(outDir, "node_modules/nul-dep/index.js"))).toBe(true);
   });
 });
